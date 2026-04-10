@@ -1,0 +1,62 @@
+# Confidence Thresholds by Category
+# Override the global thresholds in .env on a per-category basis.
+# Format: category > subcategory > threshold level
+
+defaults:
+  high: 0.85
+  medium: 0.65
+  auto_resolve_max_priority: 3
+
+categories:
+  connectivity:
+    high: 0.80          # Slightly lower — network issues often have clear runbooks
+    medium: 0.60
+    subcategories:
+      vpn:
+        high: 0.85
+        medium: 0.65
+
+  authentication:
+    high: 0.85
+    medium: 0.65
+
+  application:
+    high: 0.85
+    medium: 0.65
+    subcategories:
+      deployment:
+        high: 0.90      # Higher — deployment issues need more certainty before action
+        medium: 0.70
+
+  infrastructure:
+    high: 0.85
+    medium: 0.65
+    subcategories:
+      database:
+        high: 0.90      # Higher — database changes are high risk
+        medium: 0.70
+
+  security:
+    high: 1.00          # Security incidents never auto-resolve — always human approval
+    medium: 0.90
+    auto_resolve: false # Override: never auto-resolve security incidents
+
+  change_impact:
+    high: 0.80          # Change rollbacks usually have documented procedures
+    medium: 0.60
+
+# Priority-based adjustments (applied on top of category thresholds)
+priority_adjustments:
+  p1: -0.10   # Lower threshold by 0.10 — speed matters more than certainty on P1
+  p2: -0.05
+  p3: 0.00
+  p4: 0.00
+  p5: 0.00
+
+# Auto-resolve rules
+auto_resolve:
+  enabled: false                  # Master switch — overrides .env if set here
+  max_priority: 3                 # Never auto-resolve P1 or P2
+  excluded_categories:
+    - security                    # Never auto-resolve security incidents
+  minimum_confidence: 0.85        # Never auto-resolve below this score
