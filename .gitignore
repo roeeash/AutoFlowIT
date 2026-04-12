@@ -1,8 +1,6 @@
 .env*
-data/extractions/
-data/diagnostics/
-data/lancedb_kb/
-data/knowledge_search/
+data/
+logs/
 __pycache__/
 *.pyc
 venv/

@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"from pathlib import Path; print\\(list\\(Path\\('data/extractions'\\).rglob\\('*_raw.json'\\)\\)[:3]\\)\")",
+      "Bash(python scripts/run_knowledge_search.py --all)",
+      "Bash(python -c \"import sys; sys.path.insert\\(0, 'scripts'\\); from run_knowledge_search import discover_all_extractions; print\\(len\\(discover_all_extractions\\(\\)\\)\\)\")",
+      "Bash(python -c \"import sys; sys.path.insert\\(0, '.'\\); from run_knowledge_search import discover_all_extractions; print\\(f'Found: {len\\(discover_all_extractions\\(\\)\\)} extractions'\\)\")",
+      "Bash(cd /tmp)",
+      "Bash(python \"c:/Users/roee1/AutoflowIT/scripts/run_knowledge_search.py\" --all)",
+      "Bash(timeout 30 python \"c:/Users/roee1/AutoflowIT/scripts/run_knowledge_search.py\" --ticket INC0000027)",
+      "Bash(python -c \"import pytest; print\\(pytest.__version__\\)\")",
+      "Bash(python scripts/test_path_resolution.py)",
+      "Bash(python \"c:/Users/roee1/AutoflowIT/scripts/test_path_resolution.py\")",
+      "Bash(wc -l /c/Users/roee1/AutoflowIT/data/extractions/priority_1_critical/*_raw.json)",
+      "Bash(ls /c/Users/roee1/AutoflowIT/data/extractions/*/)",
+      "Bash(python scripts/run_diagnostics.py --all)",
+      "Bash(cat c:/Users/roee1/AutoflowIT/config/*.*)",
+      "Bash(dir data\\\\resolution_plans)",
+      "Bash(cat)",
+      "Bash(python /tmp/analyze_plans.py)",
+      "Bash(grep -h '\"ticket_number\"' data/resolution_plans/**/*.json)",
+      "Bash(cmd.exe /c \"where python\")",
+      "Bash(cmd.exe /c \"where py\")",
+      "Bash(grep -l \"resolution_steps\" /c/Users/roee1/AutoflowIT/data/knowledge_search/**/*.json)",
+      "Bash(python scripts/run_diagnostics.py --ticket INC0000007)"
+    ]
+  }
+}
