@@ -16,23 +16,25 @@
 TRIGGER (webhook / poll / manual)
     │
     ▼
-[TRIAGE]
+[TRIAGE / EXTRACTION]
     • Read full incident via MCP
     • Extract entities, classify, identify patterns
+    • Enrich with CMDB CI data, relationships, recent changes
+    │
+    ▼
+[KNOWLEDGE SEARCH]
+    • Build queries from raw extraction data (CI, description, category)
+    • Execute tiered vector DB searches
+    • Query ServiceNow KB articles
+    • Score and rank candidate solutions
     │
     ▼
 [DIAGNOSTICS]
     • Query CMDB for affected CI + dependency chain
     • Pull change requests from last 72 hours
     • Search similar resolved incidents (90 days)
-    • Rank root cause candidates
-    │
-    ▼
-[KNOWLEDGE SEARCH]
-    • Build queries from diagnostic findings (not ticket title)
-    • Execute tiered vector DB searches
-    • Query ServiceNow KB articles
-    • Inject top 2 documents into context window
+    • Integrate KB search results as first-class evidence
+    • Rank root cause candidates with resolution paths
     │
     ▼
 [CONFIDENCE SCORING]
