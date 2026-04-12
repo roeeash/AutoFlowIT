@@ -1,6 +1,13 @@
 .env*
 data/extractions/
 data/diagnostics/
+data/lancedb_kb/
+data/knowledge_search/
 __pycache__/
 *.pyc
 venv/
+web/dist/
+web/node_modules/
+web/package-lock.json
+web/.env
+web/.env.local
