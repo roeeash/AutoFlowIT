@@ -9,8 +9,8 @@
 This is an IT Resolution Agent. Given a ServiceNow ticket ID, it:
 
 1. Reads the full incident from ServiceNow (via MCP)
-2. Runs a structured diagnostic against the CMDB and change history
-3. Searches the internal knowledge base using agentic RAG
+2. Searches the internal knowledge base using the raw ticket data
+3. Runs a structured diagnostic combining CMDB/change evidence with KB matches
 4. Scores solution candidates by confidence
 5. Writes a complete step-by-step resolution plan back to the ticket
 
@@ -37,8 +37,8 @@ This is an IT Resolution Agent. Given a ServiceNow ticket ID, it:
 When processing a ticket, load and execute these skills in sequence:
 
 1. `prompts/TRIAGE_SKILL.md` — Classify the ticket
-2. `prompts/DIAGNOSTIC_SKILL.md` — Investigate root cause
-3. `prompts/SOLUTION_SEARCH_SKILL.md` — Search knowledge base
+2. `prompts/SOLUTION_SEARCH_SKILL.md` — Search knowledge base from raw ticket data
+3. `prompts/DIAGNOSTIC_SKILL.md` — Investigate root cause using CMDB + KB results
 4. `prompts/CONFIDENCE_SCORER_SKILL.md` — Score and gate
 5. `prompts/RESOLUTION_WRITER_SKILL.md` — Write the plan
 
