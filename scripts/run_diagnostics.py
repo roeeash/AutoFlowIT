@@ -1,6 +1,6 @@
 """
-Stage 2: Diagnostics — Investigate root cause using CMDB, change history,
-and incident patterns.
+Stage 3: Diagnostics — Investigate root cause using CMDB, change history,
+incident patterns, and knowledge base search results from Stage 2.
 
 Usage:
     python scripts/run_diagnostics.py INC0000001
@@ -19,7 +19,9 @@ if sys.platform == "win32":
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 # Import helpers from the extraction script
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = _SCRIPTS_DIR.parent
+sys.path.insert(0, str(_SCRIPTS_DIR))
 from extract_ticket import (  # noqa: E402
     table_api_get,
     _resolve_ref,
@@ -48,7 +50,7 @@ KEYWORD_PATTERNS = {
 }
 
 # ---------------------------------------------------------------------------
-# Locate extraction data
+# Locate extraction data and knowledge search results
 # ---------------------------------------------------------------------------
 
 
@@ -57,11 +59,20 @@ def find_extraction(ticket_number: str) -> tuple[dict, str] | tuple[None, None]:
 
     Returns (data, priority_folder_name) or (None, None).
     """
-    base = Path("data/extractions")
+    base = PROJECT_ROOT / "data" / "extractions"
     for json_file in base.rglob(f"{ticket_number}_raw.json"):
         with open(json_file, "r", encoding="utf-8") as f:
             return json.load(f), json_file.parent.name
     return None, None
+
+
+def find_knowledge_results(ticket_number: str) -> dict | None:
+    """Load Stage 2 knowledge search results for a ticket, if available."""
+    base = PROJECT_ROOT / "data" / "knowledge_search"
+    for json_file in base.rglob(f"{ticket_number}_search_results.json"):
+        with open(json_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -377,35 +388,146 @@ def _match_keywords(text: str, keywords: list[str]) -> list[str]:
     return [kw for kw in keywords if kw in text_lower]
 
 
+def _keyword_confidence_score(text: str, keywords: list[str]) -> tuple[list[str], float]:
+    """Return matched keywords and a confidence score based on match density.
+
+    Single keyword in a long description is weak signal (0.15).
+    Multiple keywords combine into a stronger signal (up to 0.55).
+    """
+    matches = _match_keywords(text, keywords)
+    if not matches:
+        return [], 0.0
+
+    text_word_count = max(len(text.split()), 1)
+    match_ratio = len(matches) / text_word_count
+
+    if len(matches) >= 3:
+        base = 0.45
+    elif len(matches) == 2:
+        base = 0.30
+    else:
+        base = 0.15
+
+    density_boost = min(match_ratio * 2, 0.10)
+    return matches, min(base + density_boost, 0.55)
+
+
+def _extract_resolution_path(kb_candidate: dict) -> str:
+    """Extract actionable resolution steps from a KB candidate solution."""
+    resolution_steps = kb_candidate.get("resolution_steps", [])
+    summary = kb_candidate.get("solution_summary", "")
+    
+    if resolution_steps and isinstance(resolution_steps, list):
+        if resolution_steps and isinstance(resolution_steps[0], dict):
+            steps_text = "; ".join([
+                f"Step {s.get('step', i+1)}: {s.get('action', '')}"
+                for i, s in enumerate(resolution_steps[:5])
+            ])
+            return steps_text if steps_text else summary
+        elif resolution_steps and isinstance(resolution_steps[0], str):
+            return "; ".join(resolution_steps[:5])
+    
+    if not summary:
+        return "Review the matched KB article for resolution steps."
+    if len(summary) > 300:
+        cutoff = summary[:300].rfind(". ")
+        if cutoff > 100:
+            summary = summary[: cutoff + 1]
+        else:
+            summary = summary[:300] + "..."
+    return summary
+
+
+CATEGORY_HYPOTHESIS_MAP = {
+    "inquiry / help": (
+        "Service Request / Configuration Inquiry",
+        "Route to application admin or service desk for fulfillment",
+    ),
+    "software": (
+        "Software Issue",
+        "Check application logs, verify installed version, attempt restart",
+    ),
+    "hardware": (
+        "Hardware Fault",
+        "Run hardware diagnostics, check warranty status, engage vendor if needed",
+    ),
+    "network": (
+        "Network Connectivity Issue",
+        "Check link status, verify DNS resolution, test connectivity to gateway",
+    ),
+    "database": (
+        "Database Issue",
+        "Check database logs, verify connection pool status, review recent schema changes",
+    ),
+}
+
+
+def _derive_description_hypothesis(
+    description: str, category: str, short_description: str,
+) -> dict:
+    """Generate a hypothesis from incident description and category."""
+    cat_lower = category.lower() if category else ""
+    hypothesis_text, resolution = CATEGORY_HYPOTHESIS_MAP.get(
+        cat_lower,
+        ("Requires Investigation",
+         "Review incident details and engage appropriate resolver group"),
+    )
+    if short_description:
+        hypothesis_text = f"{hypothesis_text}: {short_description[:80]}"
+
+    return {
+        "hypothesis": hypothesis_text,
+        "confidence": "LOW",
+        "confidence_score": 0.20,
+        "evidence": f"Derived from incident description and category '{category}'",
+        "resolution_path": resolution,
+        "confirm_by": "Review full incident details and engage CI owner",
+        "sources": ["incident_description"],
+    }
+
+
 def synthesize_root_causes(
     extraction: dict,
     ci_profile: dict,
     dependency_map: dict,
     change_investigation: dict,
     similar_analysis: dict,
+    kb_results: dict | None = None,
 ) -> dict:
-    """Rank root cause candidates based on evidence from all diagnostic steps."""
+    """Rank root cause candidates using structural patterns, KB results, and
+    incident description.  All evidence sources are evaluated in parallel —
+    KB results are first-class, not a fallback.
+
+    Every candidate includes a numeric ``confidence_score`` (0.0-1.0),
+    a ``resolution_path`` with actionable next steps, and ``sources``
+    listing cited documents.
+    """
     incident = extraction.get("incident", {})
-    description = (
-        _display_val(incident.get("description", "")) + " " +
-        _display_val(incident.get("short_description", ""))
-    )
+    short_desc = _display_val(incident.get("short_description", ""))
+    long_desc = _display_val(incident.get("description", ""))
+    description = f"{long_desc} {short_desc}"
     category = _display_val(incident.get("category", "")).lower()
 
-    candidates = []
+    candidates: list[dict] = []
 
+    # ------------------------------------------------------------------
     # Pattern 1: Post-Change Regression
+    # ------------------------------------------------------------------
     flagged = [c for c in change_investigation.get("changes", []) if c["flagged"]]
     if flagged:
-        evidence = [f"{c['number']} ({c['source']})" for c in flagged]
+        chg_refs = [f"{c['number']} ({c['source']})" for c in flagged]
         candidates.append({
             "hypothesis": "Post-Change Regression",
-            "confidence": "HIGH",
-            "evidence": f"Flagged changes with timing+scope correlation: {', '.join(evidence)}",
-            "confirm_by": "Rollback the flagged change(s) and verify incident resolves",
+            "confidence_score": 0.75,
+            "evidence": f"Flagged changes with timing+scope correlation: {', '.join(chg_refs)}",
+            "resolution_path": "Rollback the flagged change(s) and verify incident resolves",
+            "confirm_by": "Compare incident start time against change completion; verify rollback procedure in change record",
+            "sources": [c["number"] for c in flagged],
         })
 
+    # ------------------------------------------------------------------
     # Pattern 2: Dependency Failure
+    # ------------------------------------------------------------------
     upstream_with_incidents = []
     for health in dependency_map.get("upstream_health", []):
         if health.get("open_incidents_4h"):
@@ -413,89 +535,167 @@ def synthesize_root_causes(
     if upstream_with_incidents:
         candidates.append({
             "hypothesis": "Dependency Failure",
-            "confidence": "HIGH",
+            "confidence_score": 0.75,
             "evidence": f"Upstream CIs with open incidents: {', '.join(upstream_with_incidents)}",
+            "resolution_path": "Resolve the upstream incident first; this incident may auto-resolve once the dependency is restored",
             "confirm_by": "Check if upstream incident resolution also resolves this incident",
+            "sources": [f"upstream:{ci}" for ci in upstream_with_incidents],
         })
 
-    # Pattern 3: Certificate / Credential Expiry
-    cert_hits = _match_keywords(description, KEYWORD_PATTERNS["certificate_expiry"])
+    # ------------------------------------------------------------------
+    # Pattern 3: Certificate / Credential Expiry  (weighted keywords)
+    # ------------------------------------------------------------------
+    cert_hits, cert_score = _keyword_confidence_score(
+        description, KEYWORD_PATTERNS["certificate_expiry"],
+    )
     if cert_hits:
         candidates.append({
             "hypothesis": "Certificate / Credential Expiry",
-            "confidence": "MEDIUM",
-            "evidence": f"Keywords found in description: {', '.join(cert_hits)}",
-            "confirm_by": "Check certificate expiry dates and credential rotation logs on the CI",
+            "confidence_score": cert_score,
+            "evidence": f"Keywords matched ({len(cert_hits)}): {', '.join(cert_hits)}",
+            "resolution_path": "Check certificate expiry dates and credential rotation logs; renew or rotate as needed",
+            "confirm_by": "Verify certificate validity on the CI and review authentication logs",
+            "sources": ["keyword_pattern"],
         })
 
-    # Pattern 4: Resource Exhaustion
-    resource_hits = _match_keywords(description, KEYWORD_PATTERNS["resource_exhaustion"])
+    # ------------------------------------------------------------------
+    # Pattern 4: Resource Exhaustion  (weighted keywords)
+    # ------------------------------------------------------------------
+    resource_hits, resource_score = _keyword_confidence_score(
+        description, KEYWORD_PATTERNS["resource_exhaustion"],
+    )
     if resource_hits:
         candidates.append({
             "hypothesis": "Resource Exhaustion",
-            "confidence": "MEDIUM",
-            "evidence": f"Keywords found in description: {', '.join(resource_hits)}",
-            "confirm_by": "Check CPU, memory, disk metrics on the CI during incident window",
+            "confidence_score": resource_score,
+            "evidence": f"Keywords matched ({len(resource_hits)}): {', '.join(resource_hits)}",
+            "resolution_path": "Check CPU, memory, and disk metrics during incident window; restart service or clear cache if thresholds exceeded",
+            "confirm_by": "Review monitoring dashboards for the CI during the incident time range",
+            "sources": ["keyword_pattern"],
         })
 
+    # ------------------------------------------------------------------
     # Pattern 5: Configuration Drift
+    # ------------------------------------------------------------------
     has_recurrence = similar_analysis.get("pattern_detected", False)
     no_recent_changes = change_investigation.get("total_changes", 0) == 0
     if has_recurrence and no_recent_changes:
         candidates.append({
             "hypothesis": "Configuration Drift",
-            "confidence": "MEDIUM",
+            "confidence_score": 0.40,
             "evidence": "Recurring incidents detected with no recent changes — possible config drift",
-            "confirm_by": "Compare current CI configuration against baseline/golden config",
+            "resolution_path": "Compare current CI configuration against baseline/golden config and restore if drifted",
+            "confirm_by": "Run config audit and diff against last known-good state",
+            "sources": ["incident_history"],
         })
 
-    # Pattern 6: Network / Firewall Change
-    net_hits = _match_keywords(description, KEYWORD_PATTERNS["network_firewall"])
-    if net_hits or category in ("network",):
-        evidence_parts = []
-        if net_hits:
-            evidence_parts.append(f"Keywords: {', '.join(net_hits)}")
+    # ------------------------------------------------------------------
+    # Pattern 6: Network / Firewall Change  (keywords only, no category-only trigger)
+    # ------------------------------------------------------------------
+    net_hits, net_score = _keyword_confidence_score(
+        description, KEYWORD_PATTERNS["network_firewall"],
+    )
+    if net_hits:
         if category == "network":
-            evidence_parts.append("Incident category is Network")
+            net_score = min(net_score + 0.10, 0.55)
         candidates.append({
             "hypothesis": "Network / Firewall Change",
-            "confidence": "MEDIUM" if net_hits else "LOW",
-            "evidence": "; ".join(evidence_parts),
-            "confirm_by": "Check recent firewall rule changes and network ACLs on CI segment",
+            "confidence_score": net_score,
+            "evidence": f"Keywords matched ({len(net_hits)}): {', '.join(net_hits)}",
+            "resolution_path": "Check recent firewall rule changes and network ACLs on CI segment; verify port connectivity",
+            "confirm_by": "Run connectivity tests and compare current ACLs against baseline",
+            "sources": ["keyword_pattern"],
         })
 
-    # If no candidates matched, add a generic low-confidence entry
-    if not candidates:
-        candidates.append({
-            "hypothesis": "Insufficient evidence for pattern match",
-            "confidence": "LOW",
-            "evidence": "No strong pattern detected from changes, dependencies, or keywords",
-            "confirm_by": "Manual investigation required — review logs and engage CI owner",
-        })
+    # ------------------------------------------------------------------
+    # Pattern 7: KB-Informed Root Causes  (always evaluated, not fallback)
+    # ------------------------------------------------------------------
+    if kb_results:
+        kb_candidates = kb_results.get("candidate_solutions", [])
+        top_docs = kb_results.get("top_documents_for_context", [])
 
-    # Generate search queries based on top candidates
-    search_queries = []
-    ci_name = ci_profile.get("ci_name", "")
-    short_desc = _display_val(incident.get("short_description", ""))
-    if candidates:
-        top = candidates[0]
-        search_queries.append(f"{ci_name} {top['hypothesis'].lower()}")
-    search_queries.append(f"{category} {short_desc}")
-    if ci_name:
-        search_queries.append(f"{ci_name} troubleshooting")
+        for kb_cand in kb_candidates[:3]:
+            score = kb_cand.get("score", 0)
+            if score < 0.35:
+                continue
+            source = kb_cand.get("primary_source", "")
+            # Extract KB article ID (e.g. "KB0000002") from "KB0000002 — Title"
+            kb_id = source.split("—")[0].split("–")[0].strip() if source else ""
+            title = source.split("—", 1)[-1].strip() if "—" in source else source
+            if not title:
+                title = source.split("–", 1)[-1].strip() if "–" in source else source
+            resolution = _extract_resolution_path(kb_cand)
+            candidates.append({
+                "hypothesis": f"KB: {title[:100]}",
+                "confidence_score": score,
+                "evidence": f"Knowledge base match (score: {score:.2f}) from {kb_id}",
+                "resolution_path": resolution,
+                "resolution_steps": kb_cand.get("resolution_steps", []),
+                "confirm_by": f"Review {kb_id} and verify it applies to this CI and environment",
+                "sources": [kb_id] if kb_id else [source[:40]],
+            })
+
+        # Fallback to top_documents_for_context if no candidate_solutions
+        if not kb_candidates:
+            for doc in top_docs[:2]:
+                score = doc.get("score", 0)
+                if score < 0.35:
+                    continue
+                source = doc.get("source", "")
+                section = doc.get("section", "")[:100]
+                excerpt = doc.get("excerpt", "")[:300]
+                candidates.append({
+                    "hypothesis": f"KB: {section}" if section else f"KB: {source}",
+                    "confidence_score": score,
+                    "evidence": f"Knowledge base match (score: {score:.2f}). Excerpt: {excerpt}",
+                    "resolution_path": excerpt if excerpt else "Review the matched KB article for resolution steps",
+                    "confirm_by": f"Review {source} and verify it applies to this CI and environment",
+                    "sources": [source],
+                })
+
+    # ------------------------------------------------------------------
+    # Pattern 8: Description-Derived  (safety net — replaces "Insufficient evidence")
+    # ------------------------------------------------------------------
+    if len(candidates) < 2:
+        fallback = _derive_description_hypothesis(description, category, short_desc)
+        candidates.append(fallback)
+
+    # ------------------------------------------------------------------
+    # Rank, label, and cap
+    # ------------------------------------------------------------------
+    candidates.sort(key=lambda c: c.get("confidence_score", 0), reverse=True)
+    candidates = candidates[:3]
+
+    for cand in candidates:
+        score = cand.get("confidence_score", 0)
+        if score >= 0.65:
+            cand["confidence"] = "HIGH"
+        elif score >= 0.35:
+            cand["confidence"] = "MEDIUM"
+        else:
+            cand["confidence"] = "LOW"
 
     # Overall diagnostic confidence
-    high_count = sum(1 for c in candidates if c["confidence"] == "HIGH")
-    if high_count >= 1:
+    top_score = candidates[0]["confidence_score"] if candidates else 0
+    if top_score >= 0.65:
         overall_confidence = "High"
-    elif any(c["confidence"] == "MEDIUM" for c in candidates):
+    elif top_score >= 0.35:
         overall_confidence = "Medium"
     else:
         overall_confidence = "Low"
 
+    # Include KB search metadata in output for traceability
+    kb_summary = None
+    if kb_results:
+        kb_summary = {
+            "documents_retrieved": kb_results.get("documents_retrieved_total", 0),
+            "documents_above_threshold": kb_results.get("documents_above_threshold", 0),
+            "queries_used": kb_results.get("queries_used", []),
+        }
+
     return {
         "candidates": candidates,
-        "search_queries": search_queries,
+        "kb_search_summary": kb_summary,
         "overall_confidence": overall_confidence,
     }
 
@@ -601,21 +801,30 @@ def print_diagnostic_report(
     print("  ROOT CAUSE CANDIDATES")
     print(f"{'=' * 60}")
     for i, cand in enumerate(root_causes.get("candidates", []), 1):
-        print(f"  #{i} {cand['hypothesis']} — Confidence: {cand['confidence']}")
+        score = cand.get('confidence_score', 'N/A')
+        score_str = f"{score:.2f}" if isinstance(score, (int, float)) else str(score)
+        print(f"  #{i} {cand['hypothesis']} — Confidence: {cand['confidence']} (score: {score_str})")
         print(f"     Evidence: {cand['evidence']}")
+        print(f"     Resolution: {cand.get('resolution_path', 'N/A')}")
+        if cand.get('sources'):
+            print(f"     Sources: {', '.join(cand['sources'])}")
         print(f"     Confirm by: {cand['confirm_by']}")
 
-    # Search Queries
-    print(f"\n{'=' * 60}")
-    print("  RECOMMENDED SEARCH QUERIES FOR KNOWLEDGE BASE")
-    print(f"{'=' * 60}")
-    for i, q in enumerate(root_causes.get("search_queries", []), 1):
-        print(f"  Query {i}: \"{q}\"")
+    # KB Search Summary (from Stage 2)
+    kb_summary = root_causes.get("kb_search_summary")
+    if kb_summary:
+        print(f"\n{'=' * 60}")
+        print("  KB SEARCH INPUT (from Stage 2)")
+        print(f"{'=' * 60}")
+        print(f"  Documents retrieved:        {kb_summary.get('documents_retrieved', 0)}")
+        print(f"  Documents above threshold:  {kb_summary.get('documents_above_threshold', 0)}")
+        for i, q in enumerate(kb_summary.get("queries_used", [])[:4], 1):
+            print(f"  Query {i}: \"{q}\"")
 
     # Overall
     print(f"\n{'=' * 60}")
     print(f"  DIAGNOSTIC CONFIDENCE: {root_causes.get('overall_confidence', 'Unknown')}")
-    print(f"  PROCEEDING TO: KNOWLEDGE SEARCH")
+    print(f"  PROCEEDING TO: CONFIDENCE SCORING")
     print(f"{'=' * 60}")
 
 
@@ -638,7 +847,7 @@ def save_diagnostic_json(
     Files are organized into priority sub-folders matching the extraction
     layout (e.g. ``data/diagnostics/priority_1_critical/INC..._diagnostic.json``).
     """
-    out_dir = Path("data/diagnostics")
+    out_dir = PROJECT_ROOT / "data" / "diagnostics"
     if priority_folder:
         out_dir = out_dir / priority_folder
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -670,7 +879,7 @@ def discover_all_extractions() -> list[tuple[str, str]]:
 
     Returns list of (ticket_number, priority_folder) sorted by ticket number.
     """
-    base = Path("data/extractions")
+    base = PROJECT_ROOT / "data" / "extractions"
     results = []
     for json_file in base.rglob("*_raw.json"):
         m = re.match(r"(INC\d+)_raw\.json", json_file.name)
@@ -681,15 +890,22 @@ def discover_all_extractions() -> list[tuple[str, str]]:
 
 def run_single(ticket_number: str, priority_folder: str, extraction: dict,
                quiet: bool = False):
-    """Run the full 5-step diagnostic pipeline for one ticket."""
+    """Run the full diagnostic pipeline for one ticket.
+
+    Loads Stage 2 knowledge search results (if available) and feeds them
+    into root cause synthesis so that KB matches inform the hypothesis
+    when CMDB/change/keyword patterns alone are insufficient.
+    """
     ci_profile = build_ci_profile(extraction)
     dependency_map = build_dependency_map(extraction)
     change_investigation = investigate_changes(
         extraction, dependency_map.get("upstream_health", []))
     similar_analysis = analyze_similar_incidents(extraction)
+    kb_results = find_knowledge_results(ticket_number)
     root_causes = synthesize_root_causes(
         extraction, ci_profile, dependency_map,
-        change_investigation, similar_analysis)
+        change_investigation, similar_analysis,
+        kb_results=kb_results)
 
     if not quiet:
         print_diagnostic_report(
@@ -738,7 +954,7 @@ def run_all_diagnostics():
         sys.exit(1)
 
     # Check which already have diagnostics (by filename match in priority folders)
-    diag_base = Path("data/diagnostics")
+    diag_base = PROJECT_ROOT / "data" / "diagnostics"
     existing = set()
     if diag_base.exists():
         for f in diag_base.rglob("*_diagnostic.json"):
