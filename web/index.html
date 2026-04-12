@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>IT Resolution Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body class="bg-gray-50">
+    <div id="root"></div>
+    
+    <div class="h-screen flex flex-col">
+      <header class="bg-blue-900 text-white p-4 shadow-lg">
+        <h1 class="text-xl font-bold">IT Resolution Dashboard</h1>
+      </header>
+      
+      <div id="priority-filter" class="flex gap-2 p-4 bg-white border-b overflow-x-auto"></div>
+      
+      <div class="flex flex-1 overflow-hidden">
+        <div id="ticket-list" class="w-72 border-r bg-gray-50 overflow-y-auto"></div>
+        
+        <div id="ticket-detail" class="flex-1 overflow-y-auto bg-white p-6">
+          <div class="text-gray-400 text-center mt-20">Select a ticket to view details</div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const DATA_FILE = './src/data/tickets.json';
+      
+      let tickets = [];
+      let selectedPriority = 'all';
+      let selectedTicket = null;
+      let completedSteps = {};
+      
+      async function loadTickets() {
+        try {
+          const response = await fetch(DATA_FILE);
+          tickets = await response.json();
+          render();
+        } catch (e) {
+          console.error('Error loading tickets:', e);
+          document.getElementById('ticket-list').innerHTML = '<div class="p-4 text-red-500">Error loading data. Try running npm run dev first.</div>';
+        }
+      }
+      
+      function getPriorityCounts() {
+        const counts = { all: tickets.length };
+        const priorities = ['priority_1_critical', 'priority_2_high', 'priority_3_moderate', 'priority_4_low', 'priority_5_planning'];
+        for (const p of priorities) {
+          counts[p] = tickets.filter(t => t.priority === p).length;
+        }
+        return counts;
+      }
+      
+      function render() {
+        renderFilter();
+        renderTicketList();
+        renderDetail();
+      }
+      
+      function renderFilter() {
+        const counts = getPriorityCounts();
+        const priorities = [
+          { id: 'all', label: 'All', count: counts.all, color: 'blue' },
+          { id: 'priority_1_critical', label: 'P1 Critical', count: counts['priority_1_critical'], color: 'red' },
+          { id: 'priority_2_high', label: 'P2 High', count: counts['priority_2_high'], color: 'orange' },
+          { id: 'priority_3_moderate', label: 'P3 Moderate', count: counts['priority_3_moderate'], color: 'yellow' },
+          { id: 'priority_4_low', label: 'P4 Low', count: counts['priority_4_low'], color: 'green' },
+          { id: 'priority_5_planning', label: 'P5 Planning', count: counts['priority_5_planning'], color: 'blue' },
+        ];
+        
+        const container = document.getElementById('priority-filter');
+        container.innerHTML = priorities.map(p => {
+          const isSelected = selectedPriority === p.id;
+          const bgClass = isSelected ? `bg-${p.color}-600 text-white` : 'bg-gray-100 hover:bg-gray-200 text-gray-700';
+          return `<button onclick="filterBy('${p.id}')" class="px-4 py-2 rounded-full font-medium transition-all ${bgClass}">${p.label} (${p.count})</button>`;
+        }).join('');
+      }
+      
+      function renderTicketList() {
+        const filtered = selectedPriority === 'all' ? tickets : tickets.filter(t => t.priority === selectedPriority);
+        const container = document.getElementById('ticket-list');
+        
+        if (filtered.length === 0) {
+          container.innerHTML = '<div class="p-4 text-gray-400 text-center">No tickets found</div>';
+          return;
+        }
+        
+        container.innerHTML = filtered.map(ticket => {
+          const isSelected = selectedTicket === ticket.ticketNumber;
+          const rowClass = isSelected ? 'bg-blue-50 border-l-4 border-l-blue-500' : 'hover:bg-gray-100';
+          const badgeColor = {
+            'priority_1_critical': 'bg-red-100 text-red-700',
+            'priority_2_high': 'bg-orange-100 text-orange-700',
+            'priority_3_moderate': 'bg-yellow-100 text-yellow-700',
+            'priority_4_low': 'bg-green-100 text-green-700',
+            'priority_5_planning': 'bg-blue-100 text-blue-700',
+          }[ticket.priority] || 'bg-gray-100 text-gray-700';
+          
+          return `<div onclick="selectTicket('${ticket.ticketNumber}')" class="p-3 border-b cursor-pointer transition-colors ${rowClass}">
+            <div class="flex items-center justify-between">
+              <span class="font-medium text-sm">${ticket.ticketNumber}</span>
+              <span class="text-xs px-2 py-0.5 rounded ${badgeColor}">${ticket.priority.replace('priority_', 'P')}</span>
+            </div>
+            <div class="text-sm text-gray-600 truncate mt-1">${ticket.shortDescription || 'No description'}</div>
+            <div class="flex gap-2 mt-1 text-xs text-gray-400">
+              <span>${ticket.category || '-'}</span>
+              <span>•</span>
+              <span>${ticket.state || '-'}</span>
+            </div>
+          </div>`;
+        }).join('');
+      }
+      
+      function renderDetail() {
+        const container = document.getElementById('ticket-detail');
+        
+        if (!selectedTicket) {
+          container.innerHTML = '<div class="text-gray-400 text-center mt-20">Select a ticket to view details</div>';
+          return;
+        }
+        
+        const ticket = tickets.find(t => t.ticketNumber === selectedTicket);
+        if (!ticket) return;
+        
+        const r = ticket.resolution;
+        const decision = r?.decision || 'UNKNOWN';
+        const isEscalation = decision.includes('ESCALATE');
+        const steps = r?.plan?.resolution_steps || [];
+        const summary = r?.plan?.summary || {};
+        const prerequisites = r?.plan?.prerequisites || {};
+        const verification = r?.plan?.verification || [];
+        const rollback = r?.plan?.rollback || {};
+        
+        const completedCount = Object.values(completedSteps).filter(Boolean).length;
+        const progress = steps.length > 0 ? Math.round((completedCount / steps.length) * 100) : 0;
+        
+        // Decision badge styling
+        const decisionStyles = {
+          'GENERATE_PLAN': 'bg-green-100 text-green-700',
+          'GENERATE_PLAN_REVIEW': 'bg-green-100 text-green-700',
+          'ESCALATE_TIER2': 'bg-orange-100 text-orange-700',
+          'ESCALATE_IMMEDIATE': 'bg-red-100 text-red-700',
+          'POST_DIAGNOSTICS_ONLY': 'bg-yellow-100 text-yellow-700',
+        };
+        
+        container.innerHTML = `
+          <div class="mb-6">
+            <div class="flex items-center justify-between">
+              <h1 class="text-2xl font-bold">${ticket.ticketNumber}</h1>
+              <span class="px-3 py-1 rounded font-medium ${decisionStyles[decision] || 'bg-gray-100 text-gray-700'}">${decision}</span>
+            </div>
+            <p class="text-gray-600 mt-1">${ticket.shortDescription}</p>
+            <div class="flex gap-2 mt-3">
+              <span class="px-2 py-1 bg-red-100 text-red-700 rounded text-sm font-medium">${ticket.priorityLevel || 'N/A'}</span>
+              <span class="px-2 py-1 bg-gray-100 rounded text-sm">${ticket.category || 'N/A'}</span>
+              <span class="px-2 py-1 bg-gray-100 rounded text-sm">${ticket.state || 'N/A'}</span>
+            </div>
+            <div class="mt-4 grid grid-cols-2 gap-4 text-sm">
+              <div><span class="text-gray-500">Opened By:</span> <span class="ml-2">${ticket.openedBy || '-'}</span></div>
+              <div><span class="text-gray-500">Assigned To:</span> <span class="ml-2">${ticket.assignedTo || 'Unassigned'}</span></div>
+            </div>
+          </div>
+          
+          ${isEscalation && r?.escalation ? `
+          <div class="mb-6 p-4 ${decision === 'ESCALATE_IMMEDIATE' ? 'bg-red-50' : 'bg-orange-50'} rounded-lg border-l-4 ${decision === 'ESCALATE_IMMEDIATE' ? 'border-red-500' : 'border-orange-500'}">
+            <div class="flex items-center gap-2 mb-2">
+              <span class="text-lg">⚠️</span>
+              <h3 class="font-bold">${decision.replace(/_/g, ' ')}</h3>
+            </div>
+            <div class="text-sm mb-2">
+              <span class="text-gray-500">Reason:</span> ${r.escalation.reason || 'N/A'}
+            </div>
+            ${r.escalation.diagnostic_summary ? `
+            <div class="text-sm">
+              <span class="text-gray-500">Diagnosis:</span> ${r.escalation.diagnostic_summary.top_hypothesis || 'N/A'}
+            </div>
+            ` : ''}
+            ${r.escalation.recommended_next_action ? `
+            <div class="mt-2 text-sm font-medium text-gray-700">
+              <span class="text-gray-500">Recommended Action:</span> ${r.escalation.recommended_next_action}
+            </div>
+            ` : ''}
+            ${r.escalation.what_would_increase_confidence ? `
+            <div class="mt-2 text-xs text-gray-500">
+              <div class="font-medium">To increase confidence:</div>
+              <div>${r.escalation.what_would_increase_confidence}</div>
+            </div>
+            ` : ''}
+          </div>
+          ` : ''}
+          
+          ${summary.root_cause ? `
+          <div class="mb-6 p-4 bg-blue-50 rounded-lg">
+            <h3 class="font-bold mb-2">Summary</h3>
+            <div class="text-sm">
+              <div><span class="text-gray-500">Root Cause:</span> ${summary.root_cause}</div>
+              <div><span class="text-gray-500">Risk:</span> ${summary.risk_level}</div>
+              <div><span class="text-gray-500">Reversible:</span> ${summary.reversible}</div>
+              ${r?.confidence_score ? `<div><span class="text-gray-500">Confidence:</span> ${Math.round(r.confidence_score * 100)}%</div>` : ''}
+            </div>
+          </div>
+          ` : ''}
+          
+          ${Object.keys(prerequisites).length > 0 ? `
+          <div class="mb-6 p-4 bg-yellow-50 rounded-lg">
+            <h3 class="font-bold mb-2">Prerequisites</h3>
+            <ul class="list-disc list-inside text-sm space-y-1">
+              ${prerequisites.access ? `<li>Access: ${prerequisites.access}</li>` : ''}
+              ${prerequisites.backup ? `<li>Backup: ${prerequisites.backup}</li>` : ''}
+              ${prerequisites.change_window ? `<li>Change Window: ${prerequisites.change_window}</li>` : ''}
+            </ul>
+          </div>
+          ` : ''}
+          
+          <div class="mb-6">
+            <h3 class="font-bold mb-3">Resolution Steps (${steps.length})</h3>
+            <div class="space-y-3">
+              ${steps.length === 0 ? '<div class="text-gray-400 p-4 text-center">No resolution steps available</div>' : steps.map(step => `
+                <div class="p-4 rounded-lg border ${completedSteps[step.step] ? 'bg-green-50 border-green-200' : 'bg-white border-gray-200'}">
+                  <div class="flex items-start gap-3">
+                    <input type="checkbox" ${completedSteps[step.step] ? 'checked' : ''} 
+                      onclick="toggleStep(${step.step})" class="mt-1 w-5 h-5 rounded text-green-600"/>
+                    <div class="flex-1">
+                      <div class="flex items-center gap-2">
+                        <span class="font-bold text-gray-700">Step ${step.step}:</span>
+                        <span class="text-gray-800">${step.title}</span>
+                      </div>
+                      <div class="mt-2 text-sm text-gray-600 bg-gray-50 p-2 rounded">${step.action}</div>
+                      <div class="mt-2 text-sm text-green-700 bg-green-100 px-2 py-1 rounded">Expected: ${step.expected}</div>
+                      <div class="mt-2 text-xs text-gray-400">Source: ${step.source}</div>
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          
+          ${steps.length > 0 ? `
+          <div class="mb-6">
+            <div class="flex justify-between text-sm mb-1">
+              <span>Completion</span>
+              <span>${completedCount}/${steps.length} steps (${progress}%)</span>
+            </div>
+            <div class="w-full bg-gray-200 rounded-full h-3">
+              <div class="bg-green-500 h-3 rounded-full transition-all" style="width: ${progress}%"></div>
+            </div>
+          </div>
+          ` : ''}
+          
+          ${verification.length > 0 ? `
+          <div class="mb-6 p-4 bg-gray-50 rounded-lg">
+            <h3 class="font-bold mb-2">Verification Checks</h3>
+            ${verification.map(check => `
+              <div class="text-sm mb-2">
+                <div class="font-medium">${check.check}</div>
+                <div class="text-gray-600">How: ${check.how}</div>
+                <div class="text-green-600">Expected: ${check.expected_result}</div>
+              </div>
+            `).join('')}
+          </div>
+          ` : ''}
+          
+          ${rollback.available ? `
+          <div class="mb-6 p-4 bg-red-50 rounded-lg">
+            <h3 class="font-bold mb-2">Rollback Steps</h3>
+            <ol class="list-decimal list-inside text-sm">
+              ${rollback.steps?.map(step => `<li>${step}</li>`).join('') || ''}
+            </ol>
+          </div>
+          ` : ''}
+          
+          ${isEscalation ? `
+          <div class="flex gap-3 pt-4 border-t">
+            <button disabled class="px-4 py-2 bg-gray-300 text-gray-500 rounded font-medium cursor-not-allowed">✓ Mark Resolved</button>
+            <button disabled class="px-4 py-2 bg-gray-300 text-gray-500 rounded font-medium cursor-not-allowed">↑ Already Escalated</button>
+          </div>
+          ` : `
+          <div class="flex gap-3 pt-4 border-t">
+            <button onclick="markResolved()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 font-medium">✓ Mark Resolved</button>
+            <button onclick="escalate()" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-medium">↑ Escalate to Tier 2</button>
+          </div>
+          `}
+        `;
+      }
+      
+      function filterBy(priority) {
+        selectedPriority = priority;
+        render();
+      }
+      
+      function selectTicket(ticketNumber) {
+        selectedTicket = ticketNumber;
+        completedSteps = {};
+        render();
+      }
+      
+      function toggleStep(stepNum) {
+        completedSteps[stepNum] = !completedSteps[stepNum];
+        render();
+      }
+      
+      function markResolved() {
+        alert('Ticket marked as resolved!');
+      }
+      
+      function escalate() {
+        alert('Ticket escalated to Tier 2!');
+      }
+      
+      // Initialize
+      loadTickets();
+    </script>
+  </body>
+</html>
