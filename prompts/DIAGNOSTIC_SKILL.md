@@ -1,12 +1,12 @@
 # Diagnostic Skill
 
-> Load this skill at Step 2 of the resolution pipeline. It defines how Claude investigates the root cause using live CMDB data, change history, and incident patterns.
+> Load this skill at Step 3 of the resolution pipeline, after knowledge search. It defines how Claude investigates the root cause using live CMDB data, change history, incident patterns, and knowledge base results from Step 2.
 
 ---
 
 ## PURPOSE
 
-Diagnostics finds the cause, not just the symptom. Most tickets are solved here — the CMDB and change history tell you exactly what changed before the incident. Never skip this step even if the answer seems obvious.
+Diagnostics finds the cause, not just the symptom. It combines structural evidence (CMDB, change history, dependency chains) with knowledge base matches from Step 2 as first-class evidence to produce decisive root cause hypotheses. KB article matches are evaluated alongside structural patterns — not as a fallback — so that every incident gets actionable candidates with resolution paths and cited sources.
 
 ---
 
@@ -86,6 +86,8 @@ Produce a ranked list. Each candidate must have:
 
 **Network / Firewall Change** — Connectivity loss to specific endpoint, others working. Resolution: revert firewall rule or open required port.
 
+**KB-Matched Resolution** — Step 2 knowledge search found relevant KB articles or runbooks. KB matches are evaluated alongside all other patterns (not as a fallback). The matched documentation provides a resolution path with cited sources. Confidence scales with the KB match score.
+
 ---
 
 ## OUTPUT FORMAT
@@ -118,21 +120,26 @@ INCIDENT HISTORY:
   Pattern detected: [YES/NO]
 
 ROOT CAUSE CANDIDATES:
-  #1 [Hypothesis] — Confidence: HIGH
+  #1 [Hypothesis] — Confidence: HIGH (score: 0.75)
      Evidence: [specific data points]
+     Resolution: [actionable steps from KB/close notes]
+     Sources: [KB0000002, CHG0000045]
      Confirm by: [what to check]
 
-  #2 [Hypothesis] — Confidence: MEDIUM
+  #2 [Hypothesis] — Confidence: MEDIUM (score: 0.45)
      Evidence: [specific data points]
+     Resolution: [actionable steps]
+     Sources: [source documents]
      Confirm by: [what to check]
 
-RECOMMENDED SEARCH QUERIES FOR KNOWLEDGE BASE:
-  Query 1: "[specific technical query based on top root cause]"
-  Query 2: "[targeted query for specific component/system]"
-  Query 3: "[fallback broader query]"
+KB SEARCH INPUT (from Step 2):
+  Documents retrieved: [N]
+  Documents above threshold: [N]
+  Query 1: "[query used]"
+  Query 2: "[query used]"
 
 DIAGNOSTIC CONFIDENCE: [High / Medium / Low]
-PROCEEDING TO: KNOWLEDGE SEARCH
+PROCEEDING TO: CONFIDENCE SCORING
 ```
 
 ---

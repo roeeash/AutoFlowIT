@@ -31,8 +31,12 @@ If any item is unchecked, go back and complete it.
 **Be specific, not general.**
 Don't write "restart the service." Write "Run `sudo systemctl restart nginx` on srv-web-prod-01."
 
-**Cite every step.**
-After each step, add the source in brackets: `[Source: Runbook — NGINX Ops Guide, Section 3.2]`
+**Action vs. Title.**
+The `Title` is a concise description of the step. The `Action` is an imperative instruction for the engineer. Never simply copy the `Title` to the `Action`.
+
+Example:
+  Title:   "Sales Force Automation is DOWN"
+  Action:  "Investigate the status of Sales Force Automation service and check the Zoho service status page."
 
 **Include exact commands where possible.**
 If the source document contains the exact command, use it verbatim.
@@ -76,13 +80,15 @@ SECTION 2: RESOLUTION STEPS
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 STEP 1 — [Step title]
-  Action:    [What to do, exactly]
+  Title:     [What this step is about - a descriptive summary]
+  Action:    [What to do, exactly, in an imperative form. Do NOT simply copy the title.]
   Command:   [Exact command if applicable]
   Expected:  [What success looks like]
   [Source: Document Name, Section X.X]
 
 STEP 2 — [Step title]
-  Action:    [What to do, exactly]
+  Title:     [What this step is about - a descriptive summary]
+  Action:    [What to do, exactly, in an imperative form. Do NOT simply copy the title.]
   Command:   [Exact command if applicable]
   Expected:  [What success looks like]
   [Source: Document Name, Section X.X]
@@ -181,7 +187,7 @@ After generating the plan, execute these MCP calls:
 ## QUALITY CHECKLIST
 
 Before posting, verify:
-- [ ] Every step has a specific action (no vague verbs like "check" or "fix")
+- [ ] Every step has a specific action (no vague verbs like "check" or "fix") that is distinct from the title
 - [ ] Every command-line step has the exact command
 - [ ] Every step has an expected result
 - [ ] Every step includes a source citation

@@ -1,6 +1,6 @@
 # Solution Search Skill
 
-> Load this skill at Step 3 of the resolution pipeline. It defines how Claude constructs knowledge base queries, retrieves documents, and assembles candidate solutions grounded in source material.
+> Load this skill at Step 2 of the resolution pipeline, immediately after extraction. It defines how Claude constructs knowledge base queries from the raw ticket data, retrieves documents, and assembles candidate solutions grounded in source material. Results feed into Step 3 (Diagnostics) to inform root cause analysis.
 
 ---
 
@@ -12,40 +12,42 @@ Every candidate solution must be traceable to a source document. Claude does not
 
 ---
 
-## WHY AGENTIC SEARCH BEATS STATIC RAG
+## WHY SEARCH BEFORE DIAGNOSTICS
 
-Static RAG takes the ticket title and searches once. It finds generic articles and misses the root cause.
+Running knowledge search before diagnostics solves a critical problem: CMDB/change/keyword pattern matching often yields "Insufficient evidence" when the incident doesn't fit a known structural pattern. By searching the knowledge base first using the actual ticket data (description, CI name, category), we find relevant documentation that diagnostics can then use to form an informed root cause hypothesis.
 
-Agentic search uses what diagnostics revealed. If diagnostics found a load balancer change was applied 2 hours before the incident, search for that specific component + change type + rollback procedure — not "network connectivity issue."
-
-**Always search based on diagnostic findings, not the original ticket text.**
+**Always search based on the raw ticket data — description, CI, category, error messages — not diagnostic hypotheses.**
 
 ---
 
 ## EXECUTION INSTRUCTIONS
 
-### 1. Construct Search Queries from Diagnostics
+### 1. Construct Search Queries from Extraction Data
 
-Build at minimum **3 queries** using the Diagnostic Report from Step 2.
+Build at minimum **3 queries** using the extraction data from Step 1.
 
 Query construction rules:
-- Include specific component names (not generic ones)
+- Include the CI name and short description (most specific query)
+- Include the full incident description (captures the actual symptom)
+- Include category + description for broader matches
 - Include the exact error message or code if available
 - Include the environment if relevant
-- Include the action type (rollback, restart, reconfigure, restore)
-- Keep queries under 15 words
+- Keep queries under 15 words where practical
 
-Template: `[System/Component] + [Root Cause Type] + [Action Type]`
+Template: `[CI Name/System] + [Symptom/Description] + [Action Type]`
 
-Good: `"nginx upstream timeout load balancer health check rollback"`
+Good: `"Windows XP Hotfix SP2 remove hotfix rollback applications stopped working"`
 Bad: `"server not responding"`
 
 ### 2. Execute Tiered Search
 
-**Tier 1** — Targeted search on primary root cause
-**Tier 2** — Targeted search on secondary root cause
-**Tier 3** — Broad symptom search (category + affected system)
-**Tier 4** — Historical resolution search: `"[system] [category] resolved"`
+**Tier 1** — CI name + short description (most specific)
+**Tier 2** — Full incident description (symptom-focused)
+**Tier 3** — Category + short description (broader match)
+**Tier 4** — CI + category + troubleshooting
+**Tier 5** — Subcategory-aware query
+**Tier 6** — CI class + symptom
+**Tier 7** — Historical resolution search: `"[system] [category] resolved"`
 **ServiceNow KB** — Call `get_knowledge_articles` with top 2 queries
 
 Stop adding searches once you have 3+ high-confidence candidates.
@@ -114,7 +116,7 @@ DOCUMENTS INJECTED INTO CONTEXT:
   1. [Document name] — Score: [X] — [Why most relevant]
   2. [Document name] — Score: [X] — [Why second most relevant]
 
-PROCEEDING TO: CONFIDENCE SCORING
+PROCEEDING TO: DIAGNOSTICS
 ```
 
 ---
