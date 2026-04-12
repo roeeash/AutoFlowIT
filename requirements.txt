@@ -1,2 +1,6 @@
 requests
 python-dotenv
+pandas
+pyyaml
+lancedb>=0.4.0
+sentence-transformers>=2.2.0
