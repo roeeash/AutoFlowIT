@@ -28,7 +28,6 @@ from run_diagnostics import (  # noqa: E402
     find_extraction,
     find_knowledge_results,
 )
-from run_confidence_scoring import find_diagnostic  # noqa: E402
 from extract_ticket import _display_val  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -396,9 +395,13 @@ def generate_plan(ticket_number: str, confidence: dict,
     ci_profile = diagnostic.get("ci_profile", {})
     dep_map = diagnostic.get("dependency_map", {})
 
-    # Find the full candidate from diagnostic
-    candidates = diagnostic.get("root_cause_synthesis", {}).get("candidates", [])
-    top_candidate = candidates[0] if candidates else {}
+    # Find the full candidate from confidence scoring (simplified pipeline)
+    confidence_candidates = confidence.get("candidates_scored", [])
+    kb_candidate = confidence_candidates[0] if confidence_candidates else {}
+
+    # Fallback to diagnostic candidates (legacy)
+    diagnostic_candidates = diagnostic.get("root_cause_synthesis", {}).get("candidates", [])
+    top_candidate = diagnostic_candidates[0] if diagnostic_candidates else {}
 
     is_plan_eligible = decision in ("GENERATE_PLAN", "GENERATE_PLAN_REVIEW")
 
@@ -406,9 +409,16 @@ def generate_plan(ticket_number: str, confidence: dict,
         return _generate_escalation(
             ticket_number, priority_folder, confidence, diagnostic, composite_score)
 
-    hypothesis = top_candidate.get("hypothesis", "Unknown")
-    resolution_path = top_candidate.get("resolution_path", "")
-    sources = top_candidate.get("sources", [])
+    # Use KB candidate from confidence scoring if available
+    if kb_candidate and kb_candidate.get("resolution_steps"):
+        hypothesis = kb_candidate.get("hypothesis", "Unknown")
+        resolution_path = kb_candidate.get("solution_summary", "")
+        sources = [kb_candidate.get("source", "")]
+    else:
+        hypothesis = top_candidate.get("hypothesis", "Unknown")
+        resolution_path = top_candidate.get("resolution_path", "")
+        sources = top_candidate.get("sources", [])
+
     risk_level = _derive_risk_level(risk)
     downstream = dep_map.get("downstream", [])
 
@@ -429,12 +439,16 @@ def generate_plan(ticket_number: str, confidence: dict,
         "blast_radius_cis": [d.get("ci_name", "?") for d in downstream],
     }
 
-    # Prefer structured steps from KB (preserves LLM-generated actions and expected outcomes)
-    structured = top_candidate.get("resolution_steps", [])
-    if isinstance(structured, list) and structured:
-        resolution_steps = _build_steps_from_structure(structured, sources)
+    # Prefer structured steps from KB candidate (simplified pipeline) or diagnostic
+    kb_structured = kb_candidate.get("resolution_steps", []) if kb_candidate else []
+    if isinstance(kb_structured, list) and kb_structured:
+        resolution_steps = _build_steps_from_structure(kb_structured, sources)
     else:
-        resolution_steps = []
+        structured = top_candidate.get("resolution_steps", [])
+        if isinstance(structured, list) and structured:
+            resolution_steps = _build_steps_from_structure(structured, sources)
+        else:
+            resolution_steps = []
     if not resolution_steps:
         resolution_steps = _parse_resolution_steps(resolution_path, sources)
 
@@ -448,7 +462,12 @@ def generate_plan(ticket_number: str, confidence: dict,
 
     rollback = _build_rollback(hypothesis, sources, risk)
 
-    source_references = _build_source_references(top_candidate, kb_results, diagnostic)
+    # Use KB candidate for source references (simplified pipeline)
+    if kb_candidate and kb_candidate.get("source"):
+        source_ref_kb = {"id": kb_candidate.get("source", "").split("—")[0].strip(), "type": "kb_article", "relevance": kb_candidate.get("composite_score")}
+        source_references = [source_ref_kb]
+    else:
+        source_references = _build_source_references(top_candidate, kb_results, diagnostic)
 
     plan = {
         "summary": summary,
@@ -720,17 +739,14 @@ def run_single(ticket_number: str, priority_folder: str, quiet: bool = False):
               "Run run_confidence_scoring.py first.")
         return None, None
 
-    diagnostic = find_diagnostic(ticket_number)
-    if not diagnostic:
-        print(f"ERROR: No diagnostic found for {ticket_number}.")
-        return None, None
-
     extraction, _ = find_extraction(ticket_number)
     if not extraction:
         print(f"ERROR: No extraction found for {ticket_number}.")
         return None, None
 
     kb_results = find_knowledge_results(ticket_number)
+
+    diagnostic = {"ci_profile": {}, "dependency_map": {}, "priority_folder": confidence.get("priority_folder", "")}
 
     result = generate_plan(ticket_number, confidence, diagnostic, extraction, kb_results)
 
