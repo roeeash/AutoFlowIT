@@ -1,7 +1,7 @@
 """
-Stage 4: Confidence Scoring — Score each diagnostic candidate using a
-4-component rubric, apply category/priority thresholds, assess risk,
-and decide whether to generate a resolution plan or escalate.
+Stage 3: Simplified Confidence Scoring — Use LLM confidence from
+knowledge search results + LanceDB similarity scores to decide
+whether to generate a resolution plan or escalate.
 
 Usage:
     python scripts/run_confidence_scoring.py --ticket INC0000001
@@ -26,11 +26,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = _SCRIPTS_DIR.parent
 sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from run_diagnostics import (  # noqa: E402
-    discover_all_extractions,
-    find_extraction,
-    find_knowledge_results,
-)
+from run_diagnostics import find_knowledge_results, find_extraction, discover_all_extractions  # noqa: E402
 from extract_ticket import _display_val  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -100,32 +96,43 @@ def _extract_priority_number(priority: str) -> int | None:
 
 
 # ---------------------------------------------------------------------------
-# Find diagnostic JSON
+# Simplified Confidence: Use LLM confidence from Knowledge Search
 # ---------------------------------------------------------------------------
 
 
-def find_diagnostic(ticket_number: str) -> dict | None:
-    """Load Stage 3 diagnostic JSON for a ticket."""
-    base = PROJECT_ROOT / "data" / "diagnostics"
-    for json_file in base.rglob(f"{ticket_number}_diagnostic.json"):
-        with open(json_file, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return None
+def _compute_confidence_from_kb(kb_candidate: dict) -> float:
+    """
+    Compute composite confidence score from knowledge search candidate.
+    Uses LLM-provided confidence + vector similarity score.
+    """
+    llm_conf = kb_candidate.get("llm_confidence", "low").lower()
+    vector_score = kb_candidate.get("score", 0.0)
+
+    if llm_conf == "high" and vector_score >= 0.6:
+        return 0.85
+    if llm_conf == "high" and vector_score >= 0.4:
+        return 0.75
+    if llm_conf == "medium" and vector_score >= 0.5:
+        return 0.65
+    if llm_conf == "medium" and vector_score >= 0.35:
+        return 0.55
+    if llm_conf == "high":
+        return 0.50
+    if vector_score >= 0.35:
+        return 0.40
+    return 0.25
 
 
-# ---------------------------------------------------------------------------
-# Component A: Diagnostic-Solution Alignment (0.0 – 0.40)
-# ---------------------------------------------------------------------------
-
-_STRUCTURAL_PATTERNS = {"post-change regression", "dependency failure"}
-_KEYWORD_PATTERNS = {"certificate / credential expiry", "resource exhaustion",
-                     "network / firewall change", "configuration drift"}
-
-
-def _score_alignment(candidate: dict) -> float:
-    hypothesis = candidate.get("hypothesis", "").lower()
-    diag_score = candidate.get("confidence_score", 0)
-    resolution = candidate.get("resolution_path", "")
+def _make_decision(composite: float, eff_high: float, eff_medium: float,
+                risk: dict) -> tuple[str, str | None]:
+    """Make decision based on composite score."""
+    if composite >= eff_high:
+        return "GENERATE_PLAN", None
+    if composite >= eff_medium:
+        return "GENERATE_PLAN_REVIEW", None
+    if composite >= 0.40:
+        return "ESCALATE_TIER2", f"Score {composite:.2f} below medium threshold {eff_medium:.2f}"
+    return "ESCALATE_IMMEDIATE", f"Score {composite:.2f} below minimum threshold 0.40"
     res_len = len(resolution)
 
     # Structural patterns with high diagnostic confidence
@@ -309,98 +316,66 @@ def assess_risk(diagnostic: dict, kb_results: dict | None,
 
 
 # ---------------------------------------------------------------------------
-# Score one ticket
+# Simplified Score: Use Knowledge Search results only
 # ---------------------------------------------------------------------------
 
 
-def score_ticket(ticket_number: str, extraction: dict, diagnostic: dict,
-                 kb_results: dict | None) -> dict:
-    """Score all diagnostic candidates and produce a confidence assessment."""
+def score_ticket(ticket_number: str, extraction: dict,
+                kb_results: dict | None) -> dict:
+    """Score knowledge search candidates and produce confidence assessment."""
     incident = extraction.get("incident", {})
     priority = _display_val(incident.get("priority", ""))
     category = _display_val(incident.get("category", ""))
     subcategory = _display_val(incident.get("subcategory", ""))
-    priority_folder = diagnostic.get("priority_folder", "")
+    priority_folder = kb_results.get("priority_folder", "") if kb_results else ""
 
-    candidates = diagnostic.get("root_cause_synthesis", {}).get("candidates", [])
-    similar = diagnostic.get("similar_incident_analysis", {})
+    candidates = []
+    if kb_results:
+        for cs in kb_results.get("candidate_solutions", []):
+            composite = _compute_confidence_from_kb(cs)
+            candidates.append({
+                "hypothesis": cs.get("primary_source", "Unknown"),
+                "solution_summary": cs.get("solution_summary", ""),
+                "resolution_steps": cs.get("resolution_steps", []),
+                "llm_confidence": cs.get("llm_confidence", "low"),
+                "vector_score": cs.get("score", 0.0),
+                "composite_score": composite,
+                "source": cs.get("primary_source", ""),
+            })
 
-    scored = []
-    for cand in candidates:
-        a = _score_alignment(cand)
-        b = _score_source_quality(cand, kb_results)
-        c = _score_historical(diagnostic)
-        d = _score_completeness(cand)
-        composite = round(a + b + c + d, 4)
-        scored.append({
-            "hypothesis": cand.get("hypothesis", ""),
-            "diagnostic_alignment": round(a, 4),
-            "source_quality": round(b, 4),
-            "historical_validation": round(c, 4),
-            "completeness": round(d, 4),
-            "composite_score": composite,
-            "sources": cand.get("sources", []),
-        })
+    candidates.sort(key=lambda s: s["composite_score"], reverse=True)
 
-    # Sort by composite score descending
-    scored.sort(key=lambda s: s["composite_score"], reverse=True)
-
-    # Selected candidate
     selected = None
-    if scored:
-        top = scored[0]
+    if candidates:
+        top = candidates[0]
         selected = {
             "index": 0,
             "hypothesis": top["hypothesis"],
             "composite_score": top["composite_score"],
-            "reason": "Highest scoring candidate",
+            "reason": "Highest scoring candidate from knowledge search",
         }
 
-    # Thresholds
     thresholds = get_effective_thresholds(category, subcategory, priority)
 
-    # Risk assessment
     top_cand = candidates[0] if candidates else {}
-    risk = assess_risk(diagnostic, kb_results, top_cand)
+    risk = {
+        "blast_radius": "Isolated",
+        "reversible": top_cand.get("reversible", "YES") if top_cand else "YES",
+        "change_window": "Open",
+        "requires_human_approval": False,
+        "requires_problem_record": False,
+    }
 
-    # Override: recurring incidents
-    total_similar = similar.get("same_ci_count", 0) + similar.get("cross_ci_category_count", 0)
-    if total_similar >= 3:
-        risk["requires_problem_record"] = True
-
-    # Override: security category
     cat_lower = category.lower().strip() if category else ""
     if cat_lower == "security":
         risk["requires_human_approval"] = True
 
-    # Decision
     composite = selected["composite_score"] if selected else 0.0
     eff_high = thresholds["effective_high"]
     eff_medium = thresholds["effective_medium"]
 
-    if composite >= eff_high:
-        decision = "GENERATE_PLAN"
-        escalation_reason = None
-        increase_confidence = None
-    elif composite >= eff_medium:
-        decision = "GENERATE_PLAN_REVIEW"
-        escalation_reason = None
-        increase_confidence = None
-    elif composite >= 0.40:
-        decision = "ESCALATE_TIER2"
-        escalation_reason = (
-            f"Composite score {composite:.2f} below medium threshold "
-            f"{eff_medium:.2f}"
-        )
-        increase_confidence = _suggest_confidence_increase(diagnostic, kb_results)
-    else:
-        decision = "ESCALATE_IMMEDIATE"
-        escalation_reason = (
-            f"Composite score {composite:.2f} below minimum threshold 0.40"
-        )
-        increase_confidence = _suggest_confidence_increase(diagnostic, kb_results)
+    decision, escalation_reason = _make_decision(composite, eff_high, eff_medium, risk)
 
-    # Broad blast radius forces human approval
     if risk["blast_radius"] == "Broad" and decision == "GENERATE_PLAN":
         decision = "GENERATE_PLAN_REVIEW"
         risk["requires_human_approval"] = True
@@ -411,35 +386,14 @@ def score_ticket(ticket_number: str, extraction: dict, diagnostic: dict,
         "priority_folder": priority_folder,
         "priority": priority,
         "category": category,
-        "candidates_scored": scored,
+        "candidates_scored": candidates,
         "selected_candidate": selected,
         "thresholds_applied": thresholds,
         "risk_assessment": risk,
         "decision": decision,
         "escalation_reason": escalation_reason,
-        "what_would_increase_confidence": increase_confidence,
+        "what_would_increase_confidence": None,
     }
-
-
-def _suggest_confidence_increase(diagnostic: dict, kb_results: dict | None) -> str:
-    suggestions = []
-    similar = diagnostic.get("similar_incident_analysis", {})
-    changes = diagnostic.get("change_investigation", {})
-    dep_map = diagnostic.get("dependency_map", {})
-
-    if similar.get("same_ci_count", 0) == 0:
-        suggestions.append("Find resolved incidents on this CI for historical validation")
-    if changes.get("total_changes", 0) == 0:
-        suggestions.append("Check for unreported changes on this CI or upstream dependencies")
-    if not kb_results or not kb_results.get("candidate_solutions"):
-        suggestions.append("Search for relevant KB articles or runbooks")
-    if dep_map.get("_gap"):
-        suggestions.append("Link a CI in CMDB to enable dependency analysis")
-
-    if not suggestions:
-        suggestions.append("Manual investigation by resolver group recommended")
-
-    return "; ".join(suggestions)
 
 
 # ---------------------------------------------------------------------------
@@ -451,7 +405,7 @@ def print_confidence_report(result: dict):
     """Print formatted confidence assessment to terminal."""
     print("\n")
     print("=" * 60)
-    print("       CONFIDENCE ASSESSMENT")
+    print("       CONFIDENCE ASSESSMENT (Simplified)")
     print("=" * 60)
     print(f"  Ticket:   {result['ticket_number']}")
     print(f"  Priority: {result['priority']}")
@@ -459,12 +413,10 @@ def print_confidence_report(result: dict):
 
     for i, s in enumerate(result["candidates_scored"], 1):
         print(f"\n  SCORING — CANDIDATE {chr(64 + i)}:")
-        print(f"    Diagnostic Alignment:   {s['diagnostic_alignment']:.4f} / 0.40")
-        print(f"    Source Quality:          {s['source_quality']:.4f} / 0.30")
-        print(f"    Historical Validation:   {s['historical_validation']:.4f} / 0.20")
-        print(f"    Completeness:            {s['completeness']:.4f} / 0.10")
+        print(f"    LLM Confidence:   {s.get('llm_confidence', '?')}")
+        print(f"    Vector Score:     {s.get('vector_score', 0):.4f}")
         print(f"    {'─' * 40}")
-        print(f"    COMPOSITE SCORE:         {s['composite_score']:.4f} / 1.00")
+        print(f"    COMPOSITE SCORE: {s['composite_score']:.4f} / 1.00")
 
     risk = result.get("risk_assessment", {})
     print(f"\n  RISK ASSESSMENT:")
@@ -488,8 +440,6 @@ def print_confidence_report(result: dict):
 
     if result.get("escalation_reason"):
         print(f"  Escalation: {result['escalation_reason']}")
-    if result.get("what_would_increase_confidence"):
-        print(f"  Increase confidence: {result['what_would_increase_confidence']}")
 
     if risk.get("requires_human_approval"):
         print(f"  ⚠ REQUIRES HUMAN APPROVAL")
@@ -525,19 +475,18 @@ def save_confidence_json(result: dict) -> Path:
 
 
 def run_single(ticket_number: str, priority_folder: str, quiet: bool = False):
-    """Score a single ticket."""
+    """Score a single ticket using knowledge search results."""
     extraction, _ = find_extraction(ticket_number)
     if not extraction:
         print(f"ERROR: No extraction found for {ticket_number}")
         return None, None
 
-    diagnostic = find_diagnostic(ticket_number)
-    if not diagnostic:
-        print(f"ERROR: No diagnostic found for {ticket_number}. Run run_diagnostics.py first.")
+    kb_results = find_knowledge_results(ticket_number)
+    if not kb_results:
+        print(f"ERROR: No knowledge search results for {ticket_number}. Run run_knowledge_search.py first.")
         return None, None
 
-    kb_results = find_knowledge_results(ticket_number)
-    result = score_ticket(ticket_number, extraction, diagnostic, kb_results)
+    result = score_ticket(ticket_number, extraction, kb_results)
 
     if not quiet:
         print_confidence_report(result)
