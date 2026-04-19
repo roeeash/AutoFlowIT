@@ -28,12 +28,15 @@ jobs:
           SERVICENOW_PASSWORD=${{ secrets.SERVICENOW_PASSWORD }}
           OPENROUTER_API_KEY=${{ secrets.OPENROUTER_API_KEY }}
           VECTOR_DB=lancedb
-          LANCEDB_PATH=./data/lancedb
+          KNOWLEDGE_LANCEDB_PATH=./data/lancedb_kb
           CONFIDENCE_THRESHOLD_HIGH=0.85
           CONFIDENCE_THRESHOLD_MEDIUM=0.65
           AUTO_RESOLVE_ENABLED=false
           HUMAN_GATE_RESOLUTION=true
           EOF
+
+      - name: Build knowledge index
+        run: python scripts/build_knowledge_index.py --max-articles 100
 
       - name: Run pipeline
         run: python scripts/run_pipeline.py
