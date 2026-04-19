@@ -39,7 +39,7 @@ export default function TicketDetail({ ticket }) {
   }
   
   return (
-    <div className="flex-1 p-6 overflow-y-auto bg-white">
+    <div className="flex-1 p-6 overflow-y-auto bg-white min-w-0">
       <div className="mb-6">
         <h1 className="text-2xl font-bold">{ticket.ticketNumber}</h1>
         <p className="text-gray-600 mt-1">{ticket.shortDescription}</p>
@@ -92,9 +92,9 @@ export default function TicketDetail({ ticket }) {
         </div>
       )}
       
-      <div className="mb-6">
+      <div className="mb-6 overflow-visible">
         <h3 className="font-bold mb-3">Resolution Steps ({steps.length})</h3>
-        <div className="space-y-3">
+        <div className="space-y-3 overflow-visible">
           {steps.length === 0 ? (
             <div className="text-gray-400 p-4 text-center">No resolution steps available</div>
           ) : (

@@ -1,12 +1,14 @@
 import { useState, useEffect } from 'react'
 import ticketsData from './data/tickets.json'
 import PriorityFilter from './components/PriorityFilter'
+import DecisionFilter from './components/DecisionFilter'
 import TicketList from './components/TicketList'
 import TicketDetail from './components/TicketDetail'
 
 function App() {
   const [tickets, setTickets] = useState([])
   const [selectedPriority, setSelectedPriority] = useState('all')
+  const [selectedDecision, setSelectedDecision] = useState('all')
   const [selectedTicket, setSelectedTicket] = useState(null)
   
   useEffect(() => {
@@ -23,6 +25,14 @@ function App() {
       'priority_5_planning': 'blue'
     }
     return colors[id] || 'blue'
+  }
+
+  const getDecisionValue = (ticket) => {
+    const decision = ticket.resolution?.decision || ''
+    if (decision === 'GENERATE_PLAN' || decision === 'GENERATE_PLAN_REVIEW') return 'plans'
+    if (decision === 'ESCALATE_TIER2') return 'tier2'
+    if (decision === 'ESCALATE_IMMEDIATE') return 'immediate'
+    return 'unknown'
   }
   
   const priorityCounts = {
@@ -42,10 +52,26 @@ function App() {
     { id: 'priority_4_low', label: 'P4 Low', count: priorityCounts['priority_4_low'], color: 'green' },
     { id: 'priority_5_planning', label: 'P5 Planning', count: priorityCounts['priority_5_planning'], color: 'blue' },
   ]
+
+  const decisionCounts = {
+    all: tickets.length,
+    plans: tickets.filter(t => getDecisionValue(t) === 'plans').length,
+    tier2: tickets.filter(t => getDecisionValue(t) === 'tier2').length,
+    immediate: tickets.filter(t => getDecisionValue(t) === 'immediate').length,
+  }
+
+  const decisions = [
+    { id: 'all', label: 'All', count: decisionCounts.all },
+    { id: 'plans', label: 'Plans', count: decisionCounts.plans },
+    { id: 'tier2', label: 'Tier 2', count: decisionCounts.tier2 },
+    { id: 'immediate', label: 'Immediate', count: decisionCounts.immediate },
+  ]
   
-  const filteredTickets = selectedPriority === 'all' 
-    ? tickets 
-    : tickets.filter(t => t.priority === selectedPriority)
+  const filteredTickets = tickets.filter(t => {
+    const matchesPriority = selectedPriority === 'all' || t.priority === selectedPriority
+    const matchesDecision = selectedDecision === 'all' || getDecisionValue(t) === selectedDecision
+    return matchesPriority && matchesDecision
+  })
   
   const currentTicket = tickets.find(t => t.ticketNumber === selectedTicket)
   
@@ -62,6 +88,12 @@ function App() {
         selected={selectedPriority} 
         onSelect={setSelectedPriority}
         getPriorityColor={getPriorityColor}
+      />
+      
+      <DecisionFilter
+        options={decisions}
+        selected={selectedDecision}
+        onSelect={setSelectedDecision}
       />
       
       <div className="flex flex-1 overflow-hidden">
