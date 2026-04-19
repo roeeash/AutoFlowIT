@@ -1,13 +1,10 @@
 """
-Pipeline Orchestrator — Run all 5 backend stages of the IT Resolution
-Agent pipeline automatically.
+Pipeline Orchestrator — Run the simplified IT Resolution Agent pipeline.
 
 Auto-detects unprocessed tickets and runs them through:
   Stage 1: Extraction (ServiceNow REST API)
   Stage 2: Knowledge Search + LLM Enhancement (LanceDB + OpenRouter)
-  Stage 3: Diagnostics (CMDB, changes, patterns, KB integration)
-  Stage 4: Confidence Scoring (4-component rubric + thresholds)
-  Stage 5: Resolution Plan (step-by-step with citations)
+  Stage 3: Confidence Scoring + Resolution Plan (simplified)
 
 Usage:
     python scripts/run_pipeline.py
@@ -54,9 +51,8 @@ from run_resolution_plan import run_single as resolution_run_single  # noqa: E40
 STAGE_NAMES = {
     1: "Extraction",
     2: "Knowledge Search + LLM Enhancement",
-    3: "Diagnostics",
-    4: "Confidence Scoring",
-    5: "Resolution Plan",
+    3: "Confidence Scoring",
+    4: "Resolution Plan",
 }
 
 # ---------------------------------------------------------------------------
@@ -65,14 +61,13 @@ STAGE_NAMES = {
 
 
 def _find_first_missing_stage(ticket: str, folder: str) -> int | None:
-    """Return the first stage (2-5) whose output file is missing, or None if all complete."""
+    """Return the first stage (2-4) whose output file is missing, or None if all complete."""
     checks = {
         2: PROJECT_ROOT / "data" / "knowledge_search" / folder / f"{ticket}_search_results.json",
-        3: PROJECT_ROOT / "data" / "diagnostics" / folder / f"{ticket}_diagnostic.json",
-        4: PROJECT_ROOT / "data" / "confidence" / folder / f"{ticket}_confidence.json",
-        5: PROJECT_ROOT / "data" / "resolution_plans" / folder / f"{ticket}_resolution.json",
+        3: PROJECT_ROOT / "data" / "confidence" / folder / f"{ticket}_confidence.json",
+        4: PROJECT_ROOT / "data" / "resolution_plans" / folder / f"{ticket}_resolution.json",
     }
-    for stage_num in (2, 3, 4, 5):
+    for stage_num in (2, 3, 4):
         if not checks[stage_num].exists():
             return stage_num
     return None
@@ -90,19 +85,12 @@ def _run_stage(stage_num: int, ticket: str, folder: str) -> tuple[bool, str | No
         return True, None
 
     if stage_num == 3:
-        extraction, _ = find_extraction(ticket)
-        if not extraction:
-            return False, "No extraction found"
-        diagnostics_run_single(ticket, folder, extraction, quiet=True)
-        return True, None
-
-    if stage_num == 4:
         out_path, result = confidence_run_single(ticket, folder, quiet=True)
         if result is None:
             return False, "Missing prerequisite data"
         return True, None
 
-    if stage_num == 5:
+    if stage_num == 4:
         out_path, result = resolution_run_single(ticket, folder, quiet=True)
         if result is None:
             return False, "Missing prerequisite data"
@@ -122,7 +110,7 @@ def run_pipeline() -> int:
 
     # ── Stage 1: Extraction ──────────────────────────────────────────────
     print(f"\n{'═' * 50}")
-    print(f"  STAGE 1/5: {STAGE_NAMES[1]}")
+    print(f"  STAGE 1/4: {STAGE_NAMES[1]}")
     print(f"{'═' * 50}")
     extraction_code = run_bulk_extraction("all")
 
@@ -161,7 +149,7 @@ def run_pipeline() -> int:
         results[ticket] = {}
         upstream_failed = False
 
-        for stage_num in range(2, 6):
+        for stage_num in range(2, 5):
             if stage_num < start_stage:
                 continue  # Already has output for this stage
 
@@ -203,10 +191,9 @@ def run_pipeline() -> int:
 
 def _print_stage_header_if_needed(stage_num, work_list, start_stage, idx):
     """Print a stage header when entering a new stage."""
-    # Only print header for the first ticket that hits this stage
     if idx == 1 and stage_num == start_stage:
         print(f"\n{'═' * 50}")
-        print(f"  STAGE {stage_num}/5: {STAGE_NAMES[stage_num]}")
+        print(f"  STAGE {stage_num}/4: {STAGE_NAMES[stage_num]}")
         print(f"{'═' * 50}")
 
 
