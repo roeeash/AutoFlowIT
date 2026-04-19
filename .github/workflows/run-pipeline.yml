@@ -1,0 +1,59 @@
+name: Run IT Resolution Pipeline
+
+on:
+  workflow_dispatch: {}
+  repository_dispatch:
+    types: [new-incident]
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Create .env from secrets
+        run: |
+          cat <<EOF > .env
+          SERVICENOW_INSTANCE_URL=${{ secrets.SERVICENOW_INSTANCE_URL }}
+          SERVICENOW_USERNAME=${{ secrets.SERVICENOW_USERNAME }}
+          SERVICENOW_PASSWORD=${{ secrets.SERVICENOW_PASSWORD }}
+          OPENROUTER_API_KEY=${{ secrets.OPENROUTER_API_KEY }}
+          VECTOR_DB=lancedb
+          LANCEDB_PATH=./data/lancedb
+          CONFIDENCE_THRESHOLD_HIGH=0.85
+          CONFIDENCE_THRESHOLD_MEDIUM=0.65
+          AUTO_RESOLVE_ENABLED=false
+          HUMAN_GATE_RESOLUTION=true
+          EOF
+
+      - name: Run pipeline
+        run: python scripts/run_pipeline.py
+
+      - name: Run smoke tests
+        if: always()
+        run: python -m pytest tests/unit/ tests/integration/test_extraction_contract.py -v --tb=short
+
+      - name: Commit results
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/
+          git diff --staged --quiet || git commit -m "Pipeline run $(date -u +%Y-%m-%d)"
+          git push
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pipeline-output
+          path: data/
+          retention-days: 30
